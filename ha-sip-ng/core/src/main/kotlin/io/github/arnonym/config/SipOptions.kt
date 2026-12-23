@@ -43,6 +43,7 @@ data class SipOptions(
     val turnServer: TurnServer?,
     val extractHeaders: List<String>,
     val rejectSipCode: Int,
+    val detectInbandDtmf: Boolean = false,
 ) {
     companion object {
         fun parse(
@@ -88,6 +89,7 @@ data class SipOptions(
                 turnServer = turnServer,
                 extractHeaders = extractHeaders,
                 rejectSipCode = cmd.rejectSipCode,
+                detectInbandDtmf = cmd.detectInbandDtmf,
             ).also { it.logSummary(accountIndex) }
         }
 
@@ -100,6 +102,9 @@ data class SipOptions(
         log(accountIndex, "TURN server is enabled: ${turnServer != null}")
         if (extractHeaders.isNotEmpty()) {
             log(accountIndex, "Extract headers: $extractHeaders")
+        }
+        if (detectInbandDtmf) {
+            log(accountIndex, "In-band DTMF detection is enabled")
         }
     }
 }
@@ -165,4 +170,8 @@ private class SipOptionsCmd : NoOpCliktCommand(name = "sip_options") {
         "--reject-sip-code",
         help = "SIP response code used when rejecting incoming calls in reject mode (default: 603)",
     ).int().default(603)
+    val detectInbandDtmf: Boolean by option(
+        "--detect-inband-dtmf",
+        help = "Detect DTMF tones inside the received audio, for PBXs that do not send RFC 2833 or SIP INFO (default: false)",
+    ).choice(BOOL_MAP).default(false)
 }

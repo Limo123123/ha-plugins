@@ -122,4 +122,14 @@ class SipOptionsTest {
     fun `parse reject sip code custom`() {
         SipOptions.parse("--reject-sip-code 486").rejectSipCode shouldBe 486
     }
+
+    @Test
+    fun `parse detect inband dtmf default`() {
+        SipOptions.parse("").detectInbandDtmf shouldBe false
+    }
+
+    @Test
+    fun `parse detect inband dtmf enabled`() {
+        SipOptions.parse("--detect-inband-dtmf enabled").detectInbandDtmf shouldBe true
+    }
 }

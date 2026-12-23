@@ -83,6 +83,7 @@ fun makeCall(
 }
 
 const val PJSUA_INVALID_ID = -1
+private const val INBAND_DUPLICATE_WINDOW_MILLIS = 600L
 
 class Call(
     val account: Account,
@@ -125,6 +126,9 @@ class Call(
         private set
     private var recorder: AudioMediaRecorder? = null
     private var toneGen: ToneGenerator? = null
+    private var inbandDtmfPort: InbandDtmfPort? = null
+    private var lastOutOfBandDigit: Pair<String, Long>? = null
+    private var lastInbandDigit: Pair<String, Long>? = null
 
     private var recordingFile: String? = null
     private var requestedRecordingFilename: String? = null
@@ -205,6 +209,7 @@ class Call(
             return
         }
         if (!connected) return
+        pollInbandDtmf()
         val timeoutSeconds = menu?.timeout ?: MENU_LESS_IDLE_TIMEOUT_SECONDS
         if (now - lastSeenMillis > (timeoutSeconds * 1000).toLong()) {
             log("Timeout of $timeoutSeconds triggered")
@@ -300,6 +305,8 @@ class Call(
                     player = null
                     audioMedia = null
                     toneGen = null
+                    InbandDtmfPort.retire(inbandDtmfPort)
+                    inbandDtmfPort = null
                     // Anything still queued is an answer/hangup for a call that no longer
                     // exists. Dropping it here is what guarantees no deferred operation can
                     // reach a pjsua2 peer that [CallDisposal] has already destroyed.
@@ -329,6 +336,7 @@ class Call(
                 ) {
                     log("Connected media ${media.status}")
                     audioMedia = getAudioMedia(mediaIndex)
+                    attachInbandDtmfDetector()
                     val requested = requestedRecordingFilename
                     if (requested != null && recorder == null) {
                         startRecording(requested)
@@ -339,16 +347,62 @@ class Call(
 
     override fun onDtmfDigit(prm: OnDtmfDigitParam): Unit =
         lock.withLock {
-            if (!playbackIsDone && waitForAudioToFinish) {
-                resetTimeout()
+            val now = System.currentTimeMillis()
+            if (isDuplicateDigit(prm.digit, lastInbandDigit, now)) {
+                log("Ignoring DTMF digit ${prm.digit}, already detected in-band")
                 return
             }
-            stopPlayback()
-            resetTimeout()
-            // Queued rather than handled here: `handleDtmfDigit` can enter a menu, and
-            // entering a menu can block on TTS. The tick picks it up on its own thread.
-            pressedDigitList.add(prm.digit)
+            lastOutOfBandDigit = prm.digit to now
+            queuePressedDigit(prm.digit)
         }
+
+    private fun queuePressedDigit(digit: String) {
+        if (!playbackIsDone && waitForAudioToFinish) {
+            resetTimeout()
+            return
+        }
+        stopPlayback()
+        resetTimeout()
+        // Queued rather than handled here: `handleDtmfDigit` can enter a menu, and
+        // entering a menu can block on TTS. The tick picks it up on its own thread.
+        pressedDigitList.add(digit)
+    }
+
+    private fun isDuplicateDigit(
+        digit: String,
+        other: Pair<String, Long>?,
+        nowMillis: Long,
+    ): Boolean = other != null && other.first == digit && kotlin.math.abs(nowMillis - other.second) < INBAND_DUPLICATE_WINDOW_MILLIS
+
+    private fun attachInbandDtmfDetector() {
+        val media = audioMedia ?: return
+        if (!account.config.options.detectInbandDtmf) return
+        try {
+            val port =
+                inbandDtmfPort ?: InbandDtmfPort().also {
+                    it.create("inband-dtmf-$id")
+                    inbandDtmfPort = it
+                }
+            media.startTransmit(port)
+            log("Attached in-band DTMF detector")
+        } catch (e: Exception) {
+            log("Error: Failed to attach in-band DTMF detector: ${e.message}")
+        }
+    }
+
+    private fun pollInbandDtmf() {
+        val port = inbandDtmfPort ?: return
+        val now = System.currentTimeMillis()
+        for (digit in port.poll()) {
+            if (isDuplicateDigit(digit, lastOutOfBandDigit, now)) {
+                log("Ignoring in-band DTMF digit $digit, already received out-of-band")
+                continue
+            }
+            log("Detected in-band DTMF digit: $digit")
+            lastInbandDigit = digit to now
+            queuePressedDigit(digit)
+        }
+    }
 
     private fun handleDtmfDigit(pressedDigit: String) {
         log("onDtmfDigit: digit $pressedDigit")
